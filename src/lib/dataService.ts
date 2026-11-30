@@ -322,6 +322,55 @@ export const dataService = {
     return order;
   },
 
+  async createStripeCheckoutSession(
+    payload: CheckoutPayload
+  ): Promise<{ url: string; sessionId: string; orderId: string; orderNumber: string }> {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error('Live Supabase configuration is required for Stripe Checkout.');
+    }
+    const { data, error } = await supabase.functions.invoke('create-checkout', {
+      body: {
+        customer_name: payload.customer_name,
+        customer_email: payload.customer_email,
+        shipping_address: payload.shipping_address,
+        shipping_carrier: payload.shipping_carrier,
+        items: payload.items,
+      },
+    });
+    if (error) {
+      throw new Error(error.message || 'Unable to start Stripe Checkout session.');
+    }
+    const result = data as {
+      url?: string;
+      sessionId?: string;
+      orderId?: string;
+      orderNumber?: string;
+      error?: string;
+    } | null;
+    if (!result?.url || !result.sessionId || !result.orderId || !result.orderNumber) {
+      throw new Error(result?.error ?? 'Stripe Checkout did not return a hosted session URL.');
+    }
+    return {
+      url: result.url,
+      sessionId: result.sessionId,
+      orderId: result.orderId,
+      orderNumber: result.orderNumber,
+    };
+  },
+
+  async lookupOrderByStripeSession(sessionId: string): Promise<OrderWithItems | null> {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return null;
+    }
+    const { data, error } = await supabase.rpc('lookup_order_by_stripe_session', {
+      p_stripe_session_id: sessionId.trim(),
+    });
+    if (error) throw new Error(error.message);
+    return (data as OrderWithItems | null) ?? null;
+  },
+
   async lookupOrderByNumber(orderNumber: string, email: string): Promise<OrderWithItems | null> {
     const cleanOrderNum = orderNumber.trim().toUpperCase();
     const cleanEmail = email.trim().toLowerCase();

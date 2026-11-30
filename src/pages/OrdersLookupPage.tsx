@@ -119,7 +119,9 @@ export function OrdersLookupPage(): React.ReactElement {
             </div>
             <div className="text-right">
               <p className="text-xs text-slate-500">Fulfillment Status</p>
-              <p className="text-sm font-semibold uppercase text-slate-900">{order.status}</p>
+              <p className="text-sm font-semibold uppercase text-slate-900">
+                {order.status.replace(/_/g, ' ')}
+              </p>
             </div>
           </div>
 

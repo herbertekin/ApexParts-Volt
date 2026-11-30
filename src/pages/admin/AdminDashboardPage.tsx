@@ -38,7 +38,11 @@ export function AdminDashboardPage(): React.ReactElement {
   const kpis = useMemo(() => {
     const grossSales = orders.reduce((sum, o) => sum + o.total_usd, 0);
     const awaitingFulfillment = orders.filter(
-      (o) => o.status === 'pending' || o.status === 'processing'
+      (o) =>
+        o.status === 'pending' ||
+        o.status === 'pending_ach_clearance' ||
+        o.status === 'paid_ready_to_ship' ||
+        o.status === 'processing'
     ).length;
     const lowStockProducts = products.filter((p) => p.stock_qty <= 5);
     const pendingCoreRefunds = orders.filter(

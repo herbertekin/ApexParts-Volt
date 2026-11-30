@@ -1,5 +1,13 @@
 export type FitmentType = 'vehicle_specific' | 'universal';
-export type OrderStatus = 'pending' | 'processing' | 'shipped' | 'delivered';
+export type OrderStatus =
+  | 'pending'
+  | 'pending_ach_clearance'
+  | 'paid_ready_to_ship'
+  | 'payment_failed'
+  | 'processing'
+  | 'shipped'
+  | 'delivered';
+export type PaymentStatus = 'unpaid' | 'paid' | 'failed' | 'refunded';
 export type TrackingCarrier = 'USPS' | 'UPS' | 'FedEx';
 export type CoreReturnStatus = 'not_applicable' | 'awaiting_return' | 'refunded';
 export type UserRoleType = 'admin' | 'customer';
@@ -94,9 +102,25 @@ export interface Order {
   shipping_usd: number;
   total_usd: number;
   status: OrderStatus;
+  payment_status?: PaymentStatus;
+  stripe_session_id?: string | null;
+  stripe_payment_intent_id?: string | null;
   tracking_carrier: TrackingCarrier | null;
   tracking_number: string | null;
   core_return_status: CoreReturnStatus;
+  created_at: string;
+}
+
+export interface StripePayout {
+  id: string;
+  stripe_payout_id: string;
+  amount_cents: number;
+  currency: string;
+  status: string;
+  arrival_date: string;
+  method: string | null;
+  payout_type: string | null;
+  description: string | null;
   created_at: string;
 }
 

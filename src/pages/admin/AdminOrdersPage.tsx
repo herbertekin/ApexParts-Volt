@@ -178,6 +178,9 @@ export function AdminOrdersPage(): React.ReactElement {
                             className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-medium"
                           >
                             <option value="pending">Pending</option>
+                            <option value="pending_ach_clearance">Pending ACH Clearance</option>
+                            <option value="paid_ready_to_ship">Paid · Ready to Ship</option>
+                            <option value="payment_failed">Payment Failed</option>
                             <option value="processing">Processing</option>
                             <option value="shipped">Shipped</option>
                             <option value="delivered">Delivered</option>

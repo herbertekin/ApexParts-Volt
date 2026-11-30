@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Lock, RefreshCw, Truck } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -12,6 +12,9 @@ import { dataService } from '@/src/lib/dataService';
 import { US_STATES } from '@/src/lib/seedData';
 import { formatUsd } from '@/src/lib/utils';
 import type { Order, TrackingCarrier } from '@/src/types/database';
+
+const IS_STRIPE_CHECKOUT_ENABLED =
+  (import.meta.env.VITE_STRIPE_CHECKOUT_ENABLED as string | undefined)?.trim() === 'true';
 
 const CheckoutSchema = z.object({
   customer_name: z.string().min(2, 'Full name is required'),
@@ -45,6 +48,7 @@ export function CheckoutPage(): React.ReactElement {
     refreshCatalog,
   } = useStore();
 
+  const [searchParams] = useSearchParams();
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [street, setStreet] = useState('');
@@ -55,6 +59,31 @@ export function CheckoutPage(): React.ReactElement {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    const stripeSessionId = searchParams.get('stripe_session_id');
+    const canceled = searchParams.get('canceled');
+
+    if (canceled === '1') {
+      toast.info('Stripe checkout was canceled. Your cart items remain saved.');
+      return;
+    }
+
+    if (stripeSessionId) {
+      dataService
+        .lookupOrderByStripeSession(stripeSessionId)
+        .then(async (order) => {
+          if (order) {
+            clearCart();
+            await refreshCatalog();
+            setConfirmedOrder(order);
+          }
+        })
+        .catch(() => {
+          toast.error('Unable to load order confirmation details yet. Check Order Tracking shortly.');
+        });
+    }
+  }, [searchParams, clearCart, refreshCatalog]);
 
   const effectiveCarrier: TrackingCarrier =
     hasHazmatItems && carrier === 'USPS' ? 'UPS' : carrier;
@@ -103,7 +132,7 @@ export function CheckoutPage(): React.ReactElement {
 
     setSubmitting(true);
     try {
-      const order = await dataService.placeOrder({
+      const checkoutPayload = {
         customer_name: parsed.data.customer_name,
         customer_email: parsed.data.customer_email,
         shipping_address: {
@@ -119,7 +148,15 @@ export function CheckoutPage(): React.ReactElement {
           product_id: item.product.id,
           quantity: item.quantity,
         })),
-      });
+      };
+
+      if (IS_STRIPE_CHECKOUT_ENABLED && dataService.isLiveSupabase()) {
+        const session = await dataService.createStripeCheckoutSession(checkoutPayload);
+        window.location.assign(session.url);
+        return;
+      }
+
+      const order = await dataService.placeOrder(checkoutPayload);
 
       clearCart();
       await refreshCatalog();
@@ -141,12 +178,18 @@ export function CheckoutPage(): React.ReactElement {
           <div className="flex items-start gap-3">
             <CheckCircle2 className="h-7 w-7 text-emerald-600 shrink-0 mt-0.5" />
             <div>
-              <p className="text-xs font-mono text-emerald-700 font-semibold">ORDER CONFIRMED</p>
+              <p className="text-xs font-mono text-emerald-700 font-semibold">
+                {confirmedOrder.status === 'pending_ach_clearance'
+                  ? 'ACH BANK TRANSFER INITIATED'
+                  : 'ORDER CONFIRMED'}
+              </p>
               <h1 className="font-display text-2xl font-bold text-slate-900 mt-1">
                 Order #{confirmedOrder.order_number}
               </h1>
               <p className="text-sm text-slate-600 mt-1">
-                Confirmation details saved for {confirmedOrder.customer_email}. Inventory has been reserved for dispatch via {confirmedOrder.tracking_carrier ?? 'UPS'}.
+                {confirmedOrder.status === 'pending_ach_clearance'
+                  ? `Confirmation details saved for ${confirmedOrder.customer_email}. Inventory is reserved, and shipment via ${confirmedOrder.tracking_carrier ?? 'UPS'} will dispatch once ACH bank funds clear (3–5 business days).`
+                  : `Confirmation details saved for ${confirmedOrder.customer_email}. Inventory has been reserved for dispatch via ${confirmedOrder.tracking_carrier ?? 'UPS'}.`}
               </p>
             </div>
           </div>
@@ -438,8 +481,18 @@ export function CheckoutPage(): React.ReactElement {
 
             <Button type="submit" size="lg" className="w-full h-12 font-semibold" disabled={submitting}>
               <Lock className="h-4 w-4" />
-              <span>{submitting ? 'Reserving Inventory...' : `Place Order · ${formatUsd(grandTotalUsd)}`}</span>
+              <span>
+                {submitting
+                  ? IS_STRIPE_CHECKOUT_ENABLED && dataService.isLiveSupabase()
+                    ? 'Connecting to Stripe Checkout...'
+                    : 'Reserving Inventory...'
+                  : `Place Order · ${formatUsd(grandTotalUsd)}`}
+              </span>
             </Button>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              US Cards, Apple Pay, Google Pay, ACH Bank Transfer, and Buy Now Pay Later (Klarna/Affirm) are supported at checkout. ACH bank transfer orders ship once bank funds clear (3–5 business days).
+            </p>
           </div>
         </form>
       )}
