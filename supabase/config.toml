@@ -1,0 +1,9 @@
+# Supabase Edge Function gateway settings
+# Stripe webhooks do not send a Supabase JWT and are verified via Stripe-Signature.
+[functions.stripe-webhook]
+verify_jwt = false
+
+# Guest shoppers may initiate checkout without a Supabase user JWT (publishable key only);
+# create-checkout validates optional user tokens internally via supabaseAdmin.auth.getUser().
+[functions.create-checkout]
+verify_jwt = false
