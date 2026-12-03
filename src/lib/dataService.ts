@@ -371,9 +371,75 @@ export const dataService = {
     return (data as OrderWithItems | null) ?? null;
   },
 
+  saveCompletedOrderSnapshot(order: OrderWithItems): void {
+    const KEY = 'apexparts_completed_orders_v1';
+    try {
+      const existingRaw = localStorage.getItem(KEY);
+      const existing = existingRaw ? (JSON.parse(existingRaw) as OrderWithItems[]) : [];
+      const deduped = [
+        order,
+        ...existing.filter((o) => o.order_number.toUpperCase() !== order.order_number.toUpperCase()),
+      ].slice(0, 25);
+      localStorage.setItem(KEY, JSON.stringify(deduped));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    // Also update local DB stock & orders when running in local mode
+    if (!getSupabaseClient()) {
+      const db = loadLocalDb();
+      if (!db.orders.some((o) => o.order_number.toUpperCase() === order.order_number.toUpperCase())) {
+        for (const item of order.items) {
+          const prod = db.products.find((p) => p.id === item.product_id);
+          if (prod) {
+            prod.stock_qty = Math.max(0, prod.stock_qty - item.quantity);
+          }
+        }
+        const { items, ...orderRecord } = order;
+        db.orders.unshift(orderRecord);
+        for (const item of items) {
+          db.order_items.push({
+            id: item.id,
+            order_id: orderRecord.id,
+            product_id: item.product_id,
+            quantity: item.quantity,
+            unit_price_usd: item.unit_price_usd,
+            unit_core_charge_usd: item.unit_core_charge_usd,
+          });
+        }
+        saveLocalDb(db);
+      }
+    }
+  },
+
+  getSavedCompletedOrders(): OrderWithItems[] {
+    try {
+      const raw = localStorage.getItem('apexparts_completed_orders_v1');
+      return raw ? (JSON.parse(raw) as OrderWithItems[]) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  getSavedOrderByReference(reference: string): OrderWithItems | null {
+    const cleanRef = reference.trim().toUpperCase();
+    return (
+      this.getSavedCompletedOrders().find((o) => o.order_number.toUpperCase() === cleanRef) ?? null
+    );
+  },
+
   async lookupOrderByNumber(orderNumber: string, email: string): Promise<OrderWithItems | null> {
     const cleanOrderNum = orderNumber.trim().toUpperCase();
     const cleanEmail = email.trim().toLowerCase();
+
+    const localSavedMatch = this.getSavedCompletedOrders().find(
+      (o) =>
+        o.order_number.toUpperCase() === cleanOrderNum &&
+        o.customer_email.toLowerCase() === cleanEmail
+    );
+    if (localSavedMatch) {
+      return localSavedMatch;
+    }
 
     const supabase = getSupabaseClient();
     if (supabase) {

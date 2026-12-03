@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Lock, RefreshCw, Truck } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, CheckCircle2, CreditCard, Info, Lock, RefreshCw, Truck } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { Button } from '@/src/components/ui/button';
@@ -11,10 +11,11 @@ import { useStore } from '@/src/context/StoreContext';
 import { dataService } from '@/src/lib/dataService';
 import { US_STATES } from '@/src/lib/seedData';
 import { formatUsd } from '@/src/lib/utils';
-import type { Order, TrackingCarrier } from '@/src/types/database';
+import type { Order, OrderWithItems, TrackingCarrier } from '@/src/types/database';
 
-const IS_STRIPE_CHECKOUT_ENABLED =
-  (import.meta.env.VITE_STRIPE_CHECKOUT_ENABLED as string | undefined)?.trim() === 'true';
+const PAYSTACK_PUBLIC_KEY =
+  (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() ||
+  'pk_test_REPLACE_WITH_MY_PUBLIC_KEY';
 
 const CheckoutSchema = z.object({
   customer_name: z.string().min(2, 'Full name is required'),
@@ -48,6 +49,7 @@ export function CheckoutPage(): React.ReactElement {
     refreshCatalog,
   } = useStore();
 
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -58,6 +60,7 @@ export function CheckoutPage(): React.ReactElement {
   const [carrier, setCarrier] = useState<TrackingCarrier>('UPS');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [closedNotice, setClosedNotice] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
@@ -110,6 +113,7 @@ export function CheckoutPage(): React.ReactElement {
   const handleSubmitOrder = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     setFormError(null);
+    setClosedNotice(null);
 
     if (cartItems.length === 0) {
       setFormError('Your cart is empty.');
@@ -126,48 +130,125 @@ export function CheckoutPage(): React.ReactElement {
     });
 
     if (!parsed.success) {
-      setFormError(parsed.error.issues[0]?.message ?? 'Please check your shipping details.');
+      setFormError(parsed.error.issues[0]?.message ?? 'Please fill out all required shipping fields.');
+      return;
+    }
+
+    if (!window.PaystackPop) {
+      const msg = 'Paystack payment library is still loading or blocked. Please refresh and try again.';
+      setFormError(msg);
+      toast.error(msg);
       return;
     }
 
     setSubmitting(true);
+    const orderRef = `APV-${Date.now()}`;
+    const shippingAddress = {
+      street: parsed.data.street,
+      city: parsed.data.city,
+      state: parsed.data.state,
+      zip: parsed.data.zip,
+    };
+
     try {
-      const checkoutPayload = {
-        customer_name: parsed.data.customer_name,
-        customer_email: parsed.data.customer_email,
-        shipping_address: {
-          street: parsed.data.street,
-          city: parsed.data.city,
-          state: parsed.data.state,
-          zip: parsed.data.zip,
+      const handler = window.PaystackPop.setup({
+        key: PAYSTACK_PUBLIC_KEY,
+        email: parsed.data.customer_email,
+        amount: Math.round(grandTotalUsd * 100),
+        // Change currency to 'KES' if charging in Kenyan Shillings instead of 'USD'
+        currency: 'USD',
+        channels: ['card'],
+        ref: orderRef,
+        metadata: {
+          customer_name: parsed.data.customer_name,
+          shipping_address: shippingAddress,
+          shipping_carrier: effectiveCarrier,
+          items: cartItems.map((item) => ({
+            product_id: item.product.id,
+            sku: item.product.sku,
+            title: item.product.title,
+            quantity: item.quantity,
+            unit_price_usd: item.product.price_usd,
+          })),
+          custom_fields: [
+            {
+              display_name: 'Customer / Shop Name',
+              variable_name: 'customer_name',
+              value: parsed.data.customer_name,
+            },
+            {
+              display_name: 'Shipping Address',
+              variable_name: 'shipping_address',
+              value: `${shippingAddress.street}, ${shippingAddress.city}, ${shippingAddress.state} ${shippingAddress.zip}`,
+            },
+            {
+              display_name: 'US Carrier',
+              variable_name: 'shipping_carrier',
+              value: effectiveCarrier,
+            },
+            {
+              display_name: 'Cart Items',
+              variable_name: 'cart_items',
+              value: cartItems.map((item) => `${item.product.sku} x${item.quantity}`).join(', '),
+            },
+          ],
         },
-        shipping_carrier: effectiveCarrier,
-        shipping_usd: shippingUsd,
-        tax_usd: taxUsd,
-        items: cartItems.map((item) => ({
-          product_id: item.product.id,
-          quantity: item.quantity,
-        })),
-      };
+        callback: (response) => {
+          const finalRef = response.reference || orderRef;
+          const completedOrder: OrderWithItems = {
+            id:
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : finalRef,
+            order_number: finalRef,
+            user_id: null,
+            customer_email: parsed.data.customer_email,
+            customer_name: parsed.data.customer_name,
+            shipping_address: shippingAddress,
+            subtotal_usd: Number(subtotalUsd.toFixed(2)),
+            core_total_usd: Number(coreTotalUsd.toFixed(2)),
+            tax_usd: Number(taxUsd.toFixed(2)),
+            shipping_usd: Number(shippingUsd.toFixed(2)),
+            total_usd: Number(grandTotalUsd.toFixed(2)),
+            status: 'paid_ready_to_ship',
+            payment_status: 'paid',
+            tracking_carrier: effectiveCarrier,
+            tracking_number: null,
+            core_return_status: coreTotalUsd > 0 ? 'awaiting_return' : 'not_applicable',
+            created_at: new Date().toISOString(),
+            items: cartItems.map((item, idx) => ({
+              id: `${finalRef}-${idx}`,
+              order_id: finalRef,
+              product_id: item.product.id,
+              quantity: item.quantity,
+              unit_price_usd: item.product.price_usd,
+              unit_core_charge_usd: item.product.core_charge_usd,
+              product: item.product,
+            })),
+          };
 
-      if (IS_STRIPE_CHECKOUT_ENABLED && dataService.isLiveSupabase()) {
-        const session = await dataService.createStripeCheckoutSession(checkoutPayload);
-        window.location.assign(session.url);
-        return;
-      }
+          dataService.saveCompletedOrderSnapshot(completedOrder);
+          clearCart();
+          void refreshCatalog();
+          setSubmitting(false);
+          toast.success(`Payment confirmed! Reference: ${finalRef}`);
+          navigate(`/track-order?ref=${encodeURIComponent(finalRef)}&confirmed=1`, {
+            state: { confirmedOrder: completedOrder },
+          });
+        },
+        onClose: () => {
+          setSubmitting(false);
+          setClosedNotice('Card payment was canceled without charging your card.');
+          toast.info('Card payment canceled — your card was not charged.');
+        },
+      });
 
-      const order = await dataService.placeOrder(checkoutPayload);
-
-      clearCart();
-      await refreshCatalog();
-      setConfirmedOrder(order);
-      toast.success(`Order ${order.order_number} confirmed!`);
+      handler.openIframe();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to place order.';
+      setSubmitting(false);
+      const msg = err instanceof Error ? err.message : 'Unable to launch Paystack payment modal.';
       setFormError(msg);
       toast.error(msg);
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -479,20 +560,24 @@ export function CheckoutPage(): React.ReactElement {
               </div>
             )}
 
+            {closedNotice && (
+              <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                <Info className="h-4 w-4 shrink-0 text-slate-500 mt-0.5" />
+                <span>{closedNotice}</span>
+              </div>
+            )}
+
             <Button type="submit" size="lg" className="w-full h-12 font-semibold" disabled={submitting}>
               <Lock className="h-4 w-4" />
               <span>
-                {submitting
-                  ? IS_STRIPE_CHECKOUT_ENABLED && dataService.isLiveSupabase()
-                    ? 'Connecting to Stripe Checkout...'
-                    : 'Reserving Inventory...'
-                  : `Place Order · ${formatUsd(grandTotalUsd)}`}
+                {submitting ? 'Opening Payment Modal...' : `Place Order · ${formatUsd(grandTotalUsd)}`}
               </span>
             </Button>
 
-            <p className="text-xs text-slate-600 leading-relaxed">
-              US Cards, Apple Pay, Google Pay, ACH Bank Transfer, and Buy Now Pay Later (Klarna/Affirm) are supported at checkout. ACH bank transfer orders ship once bank funds clear (3–5 business days).
-            </p>
+            <div className="flex items-center justify-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700">
+              <CreditCard className="h-4 w-4 shrink-0 text-slate-600" />
+              <span>Secured by Paystack — Visa, Mastercard &amp; Amex Accepted</span>
+            </div>
           </div>
         </form>
       )}

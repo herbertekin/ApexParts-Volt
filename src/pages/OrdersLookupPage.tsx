@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { PackageSearch, RefreshCw, Truck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { CheckCircle2, MapPin, PackageSearch, RefreshCw, Truck } from 'lucide-react';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { Label } from '@/src/components/ui/label';
@@ -13,16 +14,57 @@ const SAMPLE_LOOKUPS = [
   { orderNumber: 'APV-261126-B4C910', email: 'elena.rodriguez@desertmotorsport.us', label: 'Hazmat Battery Order' },
 ];
 
+interface TrackOrderLocationState {
+  confirmedOrder?: OrderWithItems;
+}
+
 export function OrdersLookupPage(): React.ReactElement {
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const locationState = (location.state as TrackOrderLocationState | null) ?? null;
+
   const [orderNumber, setOrderNumber] = useState('');
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [order, setOrder] = useState<OrderWithItems | null>(null);
+  const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [recentSavedOrders, setRecentSavedOrders] = useState<OrderWithItems[]>([]);
+
+  useEffect(() => {
+    setRecentSavedOrders(dataService.getSavedCompletedOrders());
+
+    const refParam = searchParams.get('ref')?.trim();
+    const isConfirmed = searchParams.get('confirmed') === '1';
+    const stateOrder = locationState?.confirmedOrder ?? null;
+
+    if (stateOrder) {
+      setOrder(stateOrder);
+      setOrderNumber(stateOrder.order_number);
+      setEmail(stateOrder.customer_email);
+      if (isConfirmed) {
+        setConfirmedRef(stateOrder.order_number);
+      }
+      return;
+    }
+
+    if (refParam) {
+      const saved = dataService.getSavedOrderByReference(refParam);
+      if (saved) {
+        setOrder(saved);
+        setOrderNumber(saved.order_number);
+        setEmail(saved.customer_email);
+        if (isConfirmed) {
+          setConfirmedRef(saved.order_number);
+        }
+      }
+    }
+  }, [searchParams, locationState]);
 
   const handleLookup = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     setError(null);
+    setConfirmedRef(null);
     setOrder(null);
     setLoading(true);
     try {
@@ -49,6 +91,24 @@ export function OrdersLookupPage(): React.ReactElement {
           Verify carrier tracking numbers, fulfillment status, and refundable core return status.
         </p>
       </div>
+
+      {confirmedRef && order && (
+        <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-emerald-950">
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" />
+          <div className="space-y-1">
+            <p className="text-xs font-mono font-semibold uppercase tracking-wide text-emerald-700">
+              Payment Confirmed
+            </p>
+            <p className="text-sm font-semibold text-slate-900">
+              Thank you, {order.customer_name}. Your order reference number is{' '}
+              <span className="font-mono font-bold text-emerald-800">{confirmedRef}</span>.
+            </p>
+            <p className="text-xs text-slate-700">
+              Order confirmation and carrier dispatch details ({order.tracking_carrier ?? 'UPS'}) are saved below for {order.customer_email}.
+            </p>
+          </div>
+        </div>
+      )}
 
       <form
         onSubmit={handleLookup}
@@ -81,7 +141,24 @@ export function OrdersLookupPage(): React.ReactElement {
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-slate-500">Sample orders:</span>
+            <span className="text-xs text-slate-500">
+              {recentSavedOrders.length > 0 ? 'Recent orders:' : 'Sample orders:'}
+            </span>
+            {recentSavedOrders.slice(0, 3).map((saved) => (
+              <button
+                key={saved.order_number}
+                type="button"
+                onClick={() => {
+                  setOrderNumber(saved.order_number);
+                  setEmail(saved.customer_email);
+                  setOrder(saved);
+                  setError(null);
+                }}
+                className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-mono text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              >
+                {saved.order_number}
+              </button>
+            ))}
             {SAMPLE_LOOKUPS.map((sample) => (
               <button
                 key={sample.orderNumber}
@@ -127,7 +204,20 @@ export function OrdersLookupPage(): React.ReactElement {
 
           <Separator />
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-sm">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                <MapPin className="h-4 w-4 text-slate-600" />
+                <span>Ship To</span>
+              </div>
+              <p className="text-slate-800 font-medium">{order.customer_name}</p>
+              <p className="text-xs text-slate-600">{order.shipping_address.street}</p>
+              <p className="text-xs text-slate-600 font-mono">
+                {order.shipping_address.city}, {order.shipping_address.state}{' '}
+                {order.shipping_address.zip}
+              </p>
+            </div>
+
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                 <Truck className="h-4 w-4 text-slate-600" />
@@ -172,6 +262,11 @@ export function OrdersLookupPage(): React.ReactElement {
                 </span>
               </div>
             ))}
+            <Separator className="my-2" />
+            <div className="flex justify-between text-sm font-bold text-slate-900">
+              <span>Total Paid (USD)</span>
+              <span className="font-mono tabular-nums">{formatUsd(order.total_usd)}</span>
+            </div>
           </div>
         </div>
       )}

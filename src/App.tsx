@@ -35,6 +35,7 @@ function AppShell(): React.ReactElement {
           <Route path="/product/:slug" element={<ProductDetailPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/orders" element={<OrdersLookupPage />} />
+          <Route path="/track-order" element={<OrdersLookupPage />} />
 
           <Route path="/operator/login" element={<AdminLoginPage />} />
 
