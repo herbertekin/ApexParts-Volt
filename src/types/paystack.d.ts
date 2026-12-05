@@ -22,6 +22,7 @@ export interface PaystackSetupConfig {
   metadata?: {
     custom_fields?: PaystackMetadataCustomField[];
     customer_name?: string;
+    customer_email?: string;
     shipping_address?: {
       street: string;
       city: string;

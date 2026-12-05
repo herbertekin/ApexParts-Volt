@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, CreditCard, Info, Lock, RefreshCw, Truck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, CreditCard, Info, Lock, RefreshCw, Truck } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { Button } from '@/src/components/ui/button';
@@ -11,11 +11,13 @@ import { useStore } from '@/src/context/StoreContext';
 import { dataService } from '@/src/lib/dataService';
 import { US_STATES } from '@/src/lib/seedData';
 import { formatUsd } from '@/src/lib/utils';
-import type { Order, OrderWithItems, TrackingCarrier } from '@/src/types/database';
+import type { OrderWithItems, TrackingCarrier } from '@/src/types/database';
 
 const PAYSTACK_PUBLIC_KEY =
   (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() ||
   'pk_test_REPLACE_WITH_MY_PUBLIC_KEY';
+
+const PAYSTACK_MODAL_EMAIL = 'orders@apexpartsvolt.com';
 
 const CheckoutSchema = z.object({
   customer_name: z.string().min(2, 'Full name is required'),
@@ -50,7 +52,6 @@ export function CheckoutPage(): React.ReactElement {
   } = useStore();
 
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [street, setStreet] = useState('');
@@ -61,32 +62,6 @@ export function CheckoutPage(): React.ReactElement {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [closedNotice, setClosedNotice] = useState<string | null>(null);
-  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
-
-  useEffect(() => {
-    const stripeSessionId = searchParams.get('stripe_session_id');
-    const canceled = searchParams.get('canceled');
-
-    if (canceled === '1') {
-      toast.info('Stripe checkout was canceled. Your cart items remain saved.');
-      return;
-    }
-
-    if (stripeSessionId) {
-      dataService
-        .lookupOrderByStripeSession(stripeSessionId)
-        .then(async (order) => {
-          if (order) {
-            clearCart();
-            await refreshCatalog();
-            setConfirmedOrder(order);
-          }
-        })
-        .catch(() => {
-          toast.error('Unable to load order confirmation details yet. Check Order Tracking shortly.');
-        });
-    }
-  }, [searchParams, clearCart, refreshCatalog]);
 
   const effectiveCarrier: TrackingCarrier =
     hasHazmatItems && carrier === 'USPS' ? 'UPS' : carrier;
@@ -110,7 +85,7 @@ export function CheckoutPage(): React.ReactElement {
 
   const grandTotalUsd = Number((subtotalUsd + coreTotalUsd + taxUsd + shippingUsd).toFixed(2));
 
-  const handleSubmitOrder = async (e: React.FormEvent): Promise<void> => {
+  const handleSubmitOrder = (e: React.FormEvent): void => {
     e.preventDefault();
     setFormError(null);
     setClosedNotice(null);
@@ -135,7 +110,7 @@ export function CheckoutPage(): React.ReactElement {
     }
 
     if (!window.PaystackPop) {
-      const msg = 'Paystack payment library is still loading or blocked. Please refresh and try again.';
+      const msg = 'Paystack payment script is still loading. Please try again in a moment.';
       setFormError(msg);
       toast.error(msg);
       return;
@@ -153,14 +128,14 @@ export function CheckoutPage(): React.ReactElement {
     try {
       const handler = window.PaystackPop.setup({
         key: PAYSTACK_PUBLIC_KEY,
-        email: parsed.data.customer_email,
+        email: PAYSTACK_MODAL_EMAIL,
         amount: Math.round(grandTotalUsd * 100),
-        // Change currency to 'KES' if charging in Kenyan Shillings instead of 'USD'
         currency: 'USD',
         channels: ['card'],
         ref: orderRef,
         metadata: {
           customer_name: parsed.data.customer_name,
+          customer_email: parsed.data.customer_email,
           shipping_address: shippingAddress,
           shipping_carrier: effectiveCarrier,
           items: cartItems.map((item) => ({
@@ -175,6 +150,11 @@ export function CheckoutPage(): React.ReactElement {
               display_name: 'Customer / Shop Name',
               variable_name: 'customer_name',
               value: parsed.data.customer_name,
+            },
+            {
+              display_name: 'Customer Email',
+              variable_name: 'customer_email',
+              value: parsed.data.customer_email,
             },
             {
               display_name: 'Shipping Address',
@@ -238,8 +218,8 @@ export function CheckoutPage(): React.ReactElement {
         },
         onClose: () => {
           setSubmitting(false);
-          setClosedNotice('Card payment was canceled without charging your card.');
-          toast.info('Card payment canceled — your card was not charged.');
+          setClosedNotice('Payment window closed. Your card was not charged.');
+          toast.info('Payment window closed. Your card was not charged.');
         },
       });
 
@@ -251,87 +231,6 @@ export function CheckoutPage(): React.ReactElement {
       toast.error(msg);
     }
   };
-
-  if (confirmedOrder) {
-    return (
-      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
-        <div className="rounded-lg border border-slate-200 bg-white p-8 space-y-6">
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="h-7 w-7 text-emerald-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-xs font-mono text-emerald-700 font-semibold">
-                {confirmedOrder.status === 'pending_ach_clearance'
-                  ? 'ACH BANK TRANSFER INITIATED'
-                  : 'ORDER CONFIRMED'}
-              </p>
-              <h1 className="font-display text-2xl font-bold text-slate-900 mt-1">
-                Order #{confirmedOrder.order_number}
-              </h1>
-              <p className="text-sm text-slate-600 mt-1">
-                {confirmedOrder.status === 'pending_ach_clearance'
-                  ? `Confirmation details saved for ${confirmedOrder.customer_email}. Inventory is reserved, and shipment via ${confirmedOrder.tracking_carrier ?? 'UPS'} will dispatch once ACH bank funds clear (3–5 business days).`
-                  : `Confirmation details saved for ${confirmedOrder.customer_email}. Inventory has been reserved for dispatch via ${confirmedOrder.tracking_carrier ?? 'UPS'}.`}
-              </p>
-            </div>
-          </div>
-
-          <Separator />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-            <div>
-              <p className="text-xs font-semibold text-slate-500">Ship To</p>
-              <p className="font-medium text-slate-900 mt-1">{confirmedOrder.customer_name}</p>
-              <p className="text-slate-600">{confirmedOrder.shipping_address.street}</p>
-              <p className="text-slate-600">
-                {confirmedOrder.shipping_address.city}, {confirmedOrder.shipping_address.state}{' '}
-                {confirmedOrder.shipping_address.zip}
-              </p>
-            </div>
-            <div className="space-y-1 text-sm">
-              <div className="flex justify-between">
-                <span className="text-slate-600">Parts Subtotal</span>
-                <span className="font-mono tabular-nums">{formatUsd(confirmedOrder.subtotal_usd)}</span>
-              </div>
-              {confirmedOrder.core_total_usd > 0 && (
-                <div className="flex justify-between text-amber-800">
-                  <span>Refundable Core Deposit</span>
-                  <span className="font-mono tabular-nums">{formatUsd(confirmedOrder.core_total_usd)}</span>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-slate-600">US State Sales Tax</span>
-                <span className="font-mono tabular-nums">{formatUsd(confirmedOrder.tax_usd)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-600">Shipping ({confirmedOrder.tracking_carrier})</span>
-                <span className="font-mono tabular-nums">{formatUsd(confirmedOrder.shipping_usd)}</span>
-              </div>
-              <Separator className="my-2" />
-              <div className="flex justify-between font-bold text-slate-900">
-                <span>Total Charged</span>
-                <span className="font-mono tabular-nums">{formatUsd(confirmedOrder.total_usd)}</span>
-              </div>
-            </div>
-          </div>
-
-          {confirmedOrder.core_return_status === 'awaiting_return' && (
-            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-              <span className="font-semibold">Core Return Active:</span> Your {formatUsd(confirmedOrder.core_total_usd)} core deposit is marked as <span className="font-mono">awaiting_return</span> and will be refunded once the old core arrives at our warehouse.
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-3 pt-2">
-            <Button asChild>
-              <Link to="/catalog">Continue Shopping</Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link to="/orders">Track Order Status</Link>
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
